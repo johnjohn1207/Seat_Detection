@@ -46,6 +46,8 @@ def parse_args():
     parser.add_argument("--movement-threshold", type=float, default=0.12,
                         help="判為移動所需的中心位移與人體框高度比（預設 0.12）")
     parser.add_argument("--no-firebase", action="store_true", help="只執行本機辨識")
+    parser.add_argument("--restaurant-id", default="test",
+                        help="Firestore 餐廳文件 ID（預設 test，個人隔離測試可用 ui_dev）")
     args = parser.parse_args()
     # conf 是模型對人體偵測的信心
     # 拒絕超出範圍的數值, 以及 NaN 或無限大
@@ -74,7 +76,7 @@ def load_fixed_config(path):
     return config, load_seats(path, width, height), width, height
 
 
-def connect_firebase():
+def connect_firebase(restaurant_id="test"):
     try:
         import firebase_sync
     except ModuleNotFoundError as exc:
@@ -83,7 +85,9 @@ def connect_firebase():
         print("未安裝 firebase-admin，使用本機辨識。")
         return None, None
     try:
-        return firebase_sync, firebase_sync.init_firebase()
+        rest = firebase_sync.init_firebase(restaurant_id=restaurant_id)
+        print(f"已連線 Firestore：restaurants/{restaurant_id}/seats")
+        return firebase_sync, rest
     except FileNotFoundError:
         print("找不到 Firebase 憑證，使用本機辨識。")
         return None, None
@@ -121,7 +125,7 @@ def main():
         )
         if chair_class is None:
             raise ValueError("椅子偵測模型缺少 chair 類別。")
-    firebase, rest = (None, None) if args.no_firebase else connect_firebase()
+    firebase, rest = (None, None) if args.no_firebase else connect_firebase(args.restaurant_id)
     stable_seats = StableSeats() if live and firebase else None
     session_id = uuid4().hex
     published = {}
