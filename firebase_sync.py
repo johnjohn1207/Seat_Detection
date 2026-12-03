@@ -67,3 +67,13 @@ def sync_live_seats(rest, session_id, seats, previous):
             }, merge=True)
     batch.commit()
     return current
+
+
+# [新增功能 #5] 心跳與斷線偵測：定期寫入主文件狀態，讓網頁可偵測非正常斷線或當機
+def update_heartbeat(rest, status="online"):
+    """寫入偵測端在線狀態與伺服器時間戳（不影響 seats 子集合）。"""
+    rest.set({
+        "camera_status": status,
+        "last_heartbeat": firestore.SERVER_TIMESTAMP,
+    }, merge=True)
+

@@ -22,6 +22,8 @@ TEMP_SEATS_PATH = Path(__file__).resolve().with_name("temp_seats.json")
 LIVE_CHEST_MARGIN = 0.5
 SNAPSHOT_INTERVAL = 0.5
 FIREBASE_INTERVAL = 1.0
+# [新增功能 #5] 每 15 秒送出一次心跳時間戳，供網頁判斷偵測端是否離線
+HEARTBEAT_INTERVAL = 15.0
 JOINT_MARKERS = (
     (11, "L Hip", (0, 255, 255)),
     (12, "R Hip", (0, 255, 255)),
@@ -48,6 +50,16 @@ def parse_args():
     parser.add_argument("--no-firebase", action="store_true", help="只執行本機辨識")
     parser.add_argument("--restaurant-id", default="test",
                         help="Firestore 餐廳文件 ID（預設 test，個人隔離測試可用 ui_dev）")
+    parser.add_argument("--video", type=Path, default=None,
+                        help="改用影片檔案（.mp4 等）取代實體鏡頭進行壓力測試")
+    parser.add_argument("--loop", action="store_true",
+                        help="搭配 --video 使用，影片播完時自動重播")
+    parser.add_argument("--headless", action="store_true",
+                        help="不開啟 OpenCV 預覽視窗（供網頁後端背景執行）")
+    parser.add_argument("--stop-file", type=Path, default=None,
+                        help="偵測到此檔案存在時優雅結束程式並清理雲端狀態")
+    parser.add_argument("--preview-file", type=Path, default=None,
+                        help="定期輸出標註後的 JPEG 預覽幀供網頁即時顯示")
     args = parser.parse_args()
     # conf 是模型對人體偵測的信心
     # 拒絕超出範圍的數值, 以及 NaN 或無限大
@@ -131,28 +143,57 @@ def main():
     published = {}
     fixed_published = False
     latest_snapshot = saved_snapshot = None
-    last_snapshot_at = last_sync_at = -math.inf
+    last_snapshot_at = last_sync_at = last_preview_at = last_heartbeat_at = -math.inf
 
-    # 3. 透過 Windows DirectShow 開啟與框選工具相同編號的相機
-    cap = cv2.VideoCapture(CAMERA_ID, cv2.CAP_DSHOW)
+    # 3. 開啟影片檔或 Windows DirectShow 相機
+    using_video = args.video is not None
+    if using_video:
+        if not args.video.is_file():
+            raise ValueError(f"找不到影片檔案：{args.video}")
+        cap = cv2.VideoCapture(str(args.video))
+    else:
+        cap = cv2.VideoCapture(CAMERA_ID, cv2.CAP_DSHOW)
     try:
         if not cap.isOpened():
+            if using_video:
+                raise RuntimeError(f"無法開啟影片檔案：{args.video}")
             raise RuntimeError(f"無法開啟相機 {CAMERA_ID}，請修改 seat_selector.py 的 CAMERA_ID 後重試。")
         if not live:
-            cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
-            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+            if not using_video:
+                cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
             if firebase:
                 firebase.upload_seats(rest, config)
                 fixed_published = True
-        cv2.namedWindow(WINDOW, cv2.WINDOW_AUTOSIZE)
-        print("即時椅子偵測" if live else f"已載入 {len(fixed_seats)} 個固定座位。")
+        if not args.headless:
+            cv2.namedWindow(WINDOW, cv2.WINDOW_AUTOSIZE)
+        # [新增功能 #5] 啟動時立即回報 online 心跳
+        if firebase and rest is not None:
+            firebase.update_heartbeat(rest, "online")
+            last_heartbeat_at = time.monotonic()
+        source_label = f"影片 {args.video.name}" if using_video else f"相機 {CAMERA_ID}"
+        print(f"來源：{source_label}｜" + ("即時椅子偵測" if live else f"已載入 {len(fixed_seats)} 個固定座位。"))
         print(f"先檢查人體移動，再檢查姿勢；連續有人 {args.occupy_seconds:g} 秒占用，")
         print(f"連續無人 {args.empty_seconds:g} 秒空位。按 Q / Esc 或關閉視窗結束。")
         while True:
-            # 4. 逐張讀取影格, 讀取失敗就停止, 不把斷線當作空位
+            if args.stop_file is not None and args.stop_file.exists():
+                print("收到停止訊號，正在優雅結束並清理雲端狀態。")
+                break
+            # 4. 逐張讀取影格；影片播完時可選擇循環重播或正常結束
             ok, frame = cap.read()
             if not ok or frame is None:
-                raise RuntimeError("無法讀取相機影格，已停止辨識；請確認 Iriun 連線。")
+                if using_video and args.loop:
+                    cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                    ok, frame = cap.read()
+                if not ok or frame is None:
+                    if using_video:
+                        print("影片播放結束。")
+                        break
+                    raise RuntimeError("無法讀取相機影格，已停止辨識；請確認 Iriun 連線。")
+            # 若高畫質測試影片寬度超過 640，等比例縮小以兼顧推論速度與網頁座標對應
+            if using_video and live and frame.shape[1] > 640:
+                scale = 640 / frame.shape[1]
+                frame = cv2.resize(frame, (640, round(frame.shape[0] * scale)))
             if live:
                 height, width = frame.shape[:2]
             elif frame.shape[:2] != (height, width):
@@ -186,8 +227,16 @@ def main():
             chests, seat_detections, standing = evaluate_seat_occupancy(
                 seats, boxes, keypoints, confidences, moving=moving,
                 chest_margin=LIVE_CHEST_MARGIN if live else 0.0,
+                # [個人擴充 #6] 即時模式允許尚未配對椅框的坐姿人體進入反推座位流程
+                allow_unmatched_sitters=live,
             )
             if live:
+                # [個人擴充 #6] 雙來源融合座位池：靜止坐姿滿 3 秒且未重疊既有座位時，自動反推並註冊座位
+                inferred = live_seats.infer_seats_from_sitters(
+                    boxes, standing, moving, now, width, height,
+                )
+                if inferred:
+                    seat_detections.extend([True] * len(inferred))
                 active = live_seats.update_occupancy(
                     seat_detections, now, args.occupy_seconds, args.empty_seconds,
                 )
@@ -217,6 +266,11 @@ def main():
                     state.update(detected, now, args.occupy_seconds, args.empty_seconds)
                     if firebase:
                         firebase.update_status(seat["id"], state.occupied)
+
+            # [新增功能 #5] 定期回報心跳時間戳至 restaurants/{id}
+            if firebase and rest is not None and now - last_heartbeat_at >= HEARTBEAT_INTERVAL:
+                firebase.update_heartbeat(rest, "online")
+                last_heartbeat_at = now
 
             # 人體外框: 灰色細框為站姿(已排除), 藍框為坐姿, 僅供檢查偵測是否正確
             for box, is_stand, is_moving in zip(boxes, standing, moving):
@@ -281,15 +335,28 @@ def main():
             unknown = len(seat_rows) - available - occupied
             cv2.putText(frame, f"Available: {available}/{len(seat_rows)}  Occupied: {occupied}  Checking: {unknown}",
                         (10, 25), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 2)
+            # 7.5 若有指定 --preview-file，以約 10 FPS 輸出標註影格供網頁即時預覽
+            if args.preview_file is not None and now - last_preview_at >= 0.1:
+                ok_jpg, buf = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 75])
+                if ok_jpg:
+                    tmp_jpg = args.preview_file.with_suffix(".jpg.tmp")
+                    try:
+                        tmp_jpg.write_bytes(buf.tobytes())
+                        tmp_jpg.replace(args.preview_file)
+                        last_preview_at = now
+                    except OSError:
+                        pass
             # 8. 顯示結果並處理鍵盤和視窗事件, Q 或 Esc 結束
-            cv2.imshow(WINDOW, frame)
-            key = cv2.waitKey(1) & 0xFF
-            if key in (ord("q"), ord("Q"), 27) or cv2.getWindowProperty(WINDOW, cv2.WND_PROP_VISIBLE) < 1:
-                break
+            if not args.headless:
+                cv2.imshow(WINDOW, frame)
+                key = cv2.waitKey(1) & 0xFF
+                if key in (ord("q"), ord("Q"), 27) or cv2.getWindowProperty(WINDOW, cv2.WND_PROP_VISIBLE) < 1:
+                    break
     finally:
         # 即使讀取或辨識發生例外, 也會釋放相機並關閉視窗
         cap.release()
-        cv2.destroyAllWindows()
+        if not args.headless:
+            cv2.destroyAllWindows()
         if live:
             try:
                 if latest_snapshot != saved_snapshot:
@@ -299,6 +366,12 @@ def main():
                     firebase.sync_live_seats(rest, session_id, [], published)
         elif fixed_published:
             firebase.reset_all([seat["id"] for seat in fixed_seats])
+        # [新增功能 #5] 正常結束時標記偵測端 offline
+        if firebase and rest is not None:
+            try:
+                firebase.update_heartbeat(rest, "offline")
+            except Exception:
+                pass
 
 
 if __name__ == "__main__":

@@ -174,7 +174,12 @@ def chest_outside_seat(chest, box, top_margin=0.0):
     return not (box[0] <= x <= box[2] and top <= y <= box[3])
 
 
-def evaluate_seat_occupancy(seats, boxes, keypoints, confidences, *, moving=None, chest_margin=0.0):
+# [個人擴充 #6] 新增 allow_unmatched_sitters 參數：即時模式下若椅子被身體擋住導致 related_seat 為 None，
+# 不再直接以胸口在框外一票否決判為站姿，改由關節角度與移動狀態判定是否為坐姿。
+def evaluate_seat_occupancy(
+    seats, boxes, keypoints, confidences, *,
+    moving=None, chest_margin=0.0, allow_unmatched_sitters=False,
+):
     """排除站姿後，依人體框覆蓋的座位面積判斷占用。
 
     回傳 (chests, detected, standing):
@@ -198,7 +203,10 @@ def evaluate_seat_occupancy(seats, boxes, keypoints, confidences, *, moving=None
             confidences[index]
             if confidences is not None and index < len(confidences) else None
         )
-        chest_out = chest_outside_seat(chest, related_seat, chest_margin)
+        if allow_unmatched_sitters and related_seat is None:
+            chest_out = False
+        else:
+            chest_out = chest_outside_seat(chest, related_seat, chest_margin)
         standing.append(is_standing(
             kpts, conf, person_box, related_seat, chest_out,
             moving=moving is not None and moving[index],

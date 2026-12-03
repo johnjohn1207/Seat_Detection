@@ -9,3 +9,5 @@ backup_before_flow/
 yolov8n-pose.pt
 yolov8n.pt
 restaurant-seats-firebase-adminsdk-fbsvc-6476a323fd.json
+temp_uploads/
+
