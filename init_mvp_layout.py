@@ -23,13 +23,13 @@ from ultralytics import YOLO
 
 from pose_seat_detection import compute_iou
 
-# 對應前端 Seat_Detection_Web 2D 畫布尺寸（880 x 560，扣除牆面與櫃檯邊界）
+# 對應前端 Seat_Detection_Web 2D 畫布尺寸（880 x 560，扣除頂部與底部標示區）
 STAGE_W = 880
 STAGE_H = 560
-SAFE_X_MIN = 152
-SAFE_X_MAX = 834
-SAFE_Y_MIN = 112
-SAFE_Y_MAX = 472
+SAFE_X_MIN = 64
+SAFE_X_MAX = 816
+SAFE_Y_MIN = 84
+SAFE_Y_MAX = 476
 CHAIR_GAP = 6
 TABLE_THICKNESS = 44
 
