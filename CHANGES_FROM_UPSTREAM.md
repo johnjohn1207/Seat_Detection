@@ -37,6 +37,10 @@
 6. **論文生物力學軀幹角與 ByteTrack 追蹤器（`[個人擴充 #7]`，參考 *SEATIFY*, IEEE ICARC 2026）**
    * `pose_seat_detection.py`：新增 `is_seated_by_biomechanics`（肩 - 髖 - 膝軀幹角 `< 110°` 或 髖 - 膝 - 踝 `< 110°` 邏輯 OR），解決餐桌遮擋腳踝時的坐姿誤殺。
    * `main.py` + `live_tracking.py`：將人體偵測切換為 Ultralytics 內建 `ByteTrack`（`model.track(..., tracker="bytetrack.yaml", persist=True)`），並讓 `PersonMotion` 直接依 ByteTrack 穩定 ID 追蹤位移。
+7. **GPU 高解析度推論與座標正規化（`[個人擴充 #8]`）**
+   * `main.py` + `web_runner.py`：偵測到 CUDA GPU 時，即時模式自動保留原畫質（最高 1280 寬度）並以 `imgsz=1280` 執行推論（且若本機存在 `yolov8m.pt` 自動優先選用）；上傳 Firestore 前自動等比例正規化至 640 基準座標。
+8. **餐桌偵測與 Seatify 桌為錨點自動排版（`[個人擴充 #9]`）**
+   * `main.py` + `firebase_sync.py`：同一幀推論同時偵測 `chair` 與 `dining table`（零額外模型成本），經跨幀平滑與去重後寫入 `restaurants/{id}.auto_tables`，供前端自動將椅子依歐氏距離歸屬至最近桌子並整齊排於桌上下兩側。
 
 ---
 

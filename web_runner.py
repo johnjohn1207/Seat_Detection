@@ -143,6 +143,9 @@ class DetectionManager:
                 "--preview-file",
                 str(PREVIEW_FILE),
             ]
+            # [個人擴充 #8] 若本機已有 yolov8m.pt，自動選用較大模型提升透明椅與遠處座位召回率
+            if (BASE_DIR / "yolov8m.pt").is_file():
+                cmd.extend(["--chair-model", str(BASE_DIR / "yolov8m.pt")])
             if loop:
                 cmd.append("--loop")
             if headless:
@@ -242,7 +245,7 @@ class RunnerHandler(BaseHTTPRequestHandler):
             loop = (params.get("loop") or ["1"])[0] != "0"
             headless = (params.get("headless") or ["0"])[0] == "1"
             try:
-                chair_conf = float((params.get("chair_conf") or ["0.25"])[0])
+                chair_conf = float((params.get("chair_conf") or ["0.20"])[0])
                 if not 0 < chair_conf <= 1:
                     raise ValueError
             except ValueError:
