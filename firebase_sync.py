@@ -78,11 +78,4 @@ def update_heartbeat(rest, status="online"):
     }, merge=True)
 
 
-# [個人擴充 #9] 同步自動偵測到的餐桌錨點至主文件 auto_tables（不覆蓋管理員手動 tables）
-def sync_auto_tables(rest, tables):
-    """將穩定偵測到的桌子外框清單寫入 restaurants/{id}.auto_tables。"""
-    rest.set({
-        "auto_tables": tables,
-    }, merge=True)
-
 

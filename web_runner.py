@@ -24,7 +24,9 @@ from pathlib import Path
 BASE_DIR = Path(__file__).resolve().parent
 UPLOAD_DIR = BASE_DIR / "temp_uploads"
 PREVIEW_FILE = UPLOAD_DIR / "preview.jpg"
+MVP_SEATS_FILE = UPLOAD_DIR / "active_mvp_seats.json"
 MAIN_SCRIPT = BASE_DIR / "main.py"
+INIT_SCRIPT = BASE_DIR / "init_mvp_layout.py"
 HOST = "127.0.0.1"
 PORT = 8001
 MAX_UPLOAD_BYTES = 300 * 1024 * 1024  # 300 MB
@@ -129,23 +131,46 @@ class DetectionManager:
             if stop_file.exists():
                 stop_file.unlink()
 
+            # 階段 1：先從影片第 0 幀空場畫面一次鎖定 2D 桌椅佈局並上傳 Firestore
+            chair_model = str(BASE_DIR / "yolov8m.pt") if (BASE_DIR / "yolov8m.pt").is_file() else "yolov8n.pt"
+            init_cmd = [
+                sys.executable,
+                str(INIT_SCRIPT),
+                "--source",
+                str(video_path),
+                "--model",
+                chair_model,
+                "--chair-conf",
+                str(chair_conf),
+                "--output",
+                str(MVP_SEATS_FILE),
+                "--upload",
+                "--restaurant-id",
+                restaurant_id,
+            ]
+            print(f"[web_runner] 空場單幀建圖：{' '.join(init_cmd)}")
+            init_res = subprocess.run(init_cmd, cwd=str(BASE_DIR), capture_output=True, text=True)
+            if init_res.returncode != 0:
+                err_msg = (init_res.stderr or init_res.stdout or "空場建圖失敗").strip()
+                self._last_error = f"空場單幀建圖失敗：{err_msg[:180]}"
+                return self._status_dict_locked()
+            print(init_res.stdout.strip())
+
+            # 階段 2：以固定座位模式啟動 main.py，僅更新占用狀態（0 跳動、0 重疊）
             cmd = [
                 sys.executable,
                 str(MAIN_SCRIPT),
+                "--seats",
+                str(MVP_SEATS_FILE),
                 "--video",
                 str(video_path),
                 "--restaurant-id",
                 restaurant_id,
-                "--chair-conf",
-                str(chair_conf),
                 "--stop-file",
                 str(stop_file),
                 "--preview-file",
                 str(PREVIEW_FILE),
             ]
-            # [個人擴充 #8] 若本機已有 yolov8m.pt，自動選用較大模型提升透明椅與遠處座位召回率
-            if (BASE_DIR / "yolov8m.pt").is_file():
-                cmd.extend(["--chair-model", str(BASE_DIR / "yolov8m.pt")])
             if loop:
                 cmd.append("--loop")
             if headless:

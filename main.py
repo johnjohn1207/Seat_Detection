@@ -124,8 +124,8 @@ def main():
     from ultralytics import YOLO
     import torch
 
-    # [個人擴充 #8] 偵測到 CUDA GPU 時，即時模式自動啟用 1280 高解析度推論以大幅提升遠處小椅子召回率
-    use_hd_gpu = live and torch.cuda.is_available()
+    # [個人擴充 #8] 偵測到 CUDA GPU 時，自動啟用 1280 高解析度推論以提升遠處小目標召回率
+    use_hd_gpu = torch.cuda.is_available()
     infer_imgsz = 1280 if use_hd_gpu else 640
     max_video_width = 1280 if use_hd_gpu else 640
     if use_hd_gpu:
@@ -145,21 +145,12 @@ def main():
         )
         if chair_class is None:
             raise ValueError("椅子偵測模型缺少 chair 類別。")
-        # [個人擴充 #9] 同步取得 COCO dining table 類別編號（零額外模型推論成本）
-        table_class = next(
-            (class_id for class_id, name in chair_model.names.items() if name in ("dining table", "table")),
-            None,
-        )
-        detect_classes = [chair_class] if table_class is None else [chair_class, table_class]
     firebase, rest = (None, None) if args.no_firebase else connect_firebase(args.restaurant_id)
     stable_seats = StableSeats() if live and firebase else None
     session_id = uuid4().hex
     published = {}
-    published_tables = None
-    # [個人擴充 #9] 追蹤穩定餐桌錨點：固定相機下桌子穩定後即鎖死 ID 與座標，絕不跳動或重編號
-    tracked_tables = []
-    next_table_id = 1
     fixed_published = False
+    fixed_status_cache = {}
     latest_snapshot = saved_snapshot = None
     last_snapshot_at = last_sync_at = last_preview_at = last_heartbeat_at = -math.inf
 
@@ -242,56 +233,10 @@ def main():
             now = time.monotonic()
             if live:
                 chair_result = chair_model(
-                    frame, classes=detect_classes, conf=args.chair_conf,
+                    frame, classes=[chair_class], conf=args.chair_conf,
                     imgsz=infer_imgsz, verbose=False,
                 )[0]
-                chair_boxes = []
-                table_boxes = []
-                if chair_result.boxes is not None:
-                    raw_xyxy = chair_result.boxes.xyxy.cpu().tolist()
-                    raw_cls = chair_result.boxes.cls.int().cpu().tolist()
-                    for b, cid in zip(raw_xyxy, raw_cls):
-                        if cid == chair_class:
-                            chair_boxes.append(b)
-                        elif table_class is not None and cid == table_class:
-                            # 去除重疊過高的重複桌框
-                            if not any(compute_iou(b, tb) >= 0.45 for tb in table_boxes):
-                                table_boxes.append(b)
-                # [個人擴充 #9] 固定相機餐桌鎖定機制：穩定滿 10 幀即永久鎖死 ID 與座標，避免桌子跳動或重排
-                used_t = set()
-                for tb in table_boxes:
-                    best_i, best_iou = -1, 0.30
-                    for i, tt in enumerate(tracked_tables):
-                        if i in used_t:
-                            continue
-                        ov = compute_iou(tb, tt["box"])
-                        if ov > best_iou:
-                            best_iou, best_i = ov, i
-                    if best_i >= 0:
-                        used_t.add(best_i)
-                        tt = tracked_tables[best_i]
-                        tt["last_seen"] = now
-                        tt["hits"] += 1
-                        if not tt["locked"]:
-                            old = tt["box"]
-                            tt["box"] = [old[k] * 0.7 + tb[k] * 0.3 for k in range(4)]
-                            if tt["hits"] >= 10:
-                                tt["locked"] = True
-                                tt["id"] = f"T{next_table_id}"
-                                next_table_id += 1
-                    else:
-                        tracked_tables.append({
-                            "id": None,
-                            "box": list(tb),
-                            "last_seen": now,
-                            "hits": 1,
-                            "locked": False,
-                        })
-                # 已鎖定的桌子整次執行永久保留（人走過遮擋不消失）；未鎖定的短暫雜訊 3 秒未見即淘汰
-                tracked_tables = [
-                    t for t in tracked_tables if t["locked"] or (now - t["last_seen"] < 3.0)
-                ]
-
+                chair_boxes = [] if chair_result.boxes is None else chair_result.boxes.xyxy.cpu().tolist()
                 live_seats.update_boxes(chair_boxes, now, width, height)
                 seats = [seat.as_seat() for seat in live_seats.seats]
             else:
@@ -343,46 +288,21 @@ def main():
                         published = firebase.sync_live_seats(
                             rest, session_id, cloud_seats, published,
                         )
-                        # [個人擴充 #9] 僅同步已鎖定的餐桌（ID 與座標鎖死，僅在發現新桌子時寫入一次）
-                        locked_tbls = [t for t in tracked_tables if t["locked"]]
-                        norm_t = (640.0 / width) if width > 640 else 1.0
-                        cloud_tables = [
-                            {
-                                "id": t["id"],
-                                "box": {
-                                    "x1": round(t["box"][0] * norm_t),
-                                    "y1": round(t["box"][1] * norm_t),
-                                    "x2": round(t["box"][2] * norm_t),
-                                    "y2": round(t["box"][3] * norm_t),
-                                },
-                            }
-                            for t in locked_tbls
-                        ]
-                        if cloud_tables != published_tables:
-                            firebase.sync_auto_tables(rest, cloud_tables)
-                            published_tables = cloud_tables
                         last_sync_at = now
             else:
                 seat_rows = list(zip(seats, fixed_states, seat_detections))
                 for seat, state, detected in seat_rows:
                     state.update(detected, now, args.occupy_seconds, args.empty_seconds)
                     if firebase:
-                        firebase.update_status(seat["id"], state.occupied)
+                        status_val = "checking" if state.occupied is None else state.occupied
+                        if fixed_status_cache.get(seat["id"]) != status_val:
+                            firebase.update_status(seat["id"], status_val)
+                            fixed_status_cache[seat["id"]] = status_val
 
             # [新增功能 #5] 定期回報心跳時間戳至 restaurants/{id}
             if firebase and rest is not None and now - last_heartbeat_at >= HEARTBEAT_INTERVAL:
                 firebase.update_heartbeat(rest, "online")
                 last_heartbeat_at = now
-
-            # [個人擴充 #9] 在預覽畫面以細棕色框標示已鎖定的桌子
-            if live:
-                for t in tracked_tables:
-                    if not t["locked"]:
-                        continue
-                    tx1, ty1, tx2, ty2 = map(int, t["box"])
-                    cv2.rectangle(frame, (tx1, ty1), (tx2, ty2), (40, 120, 200), 1)
-                    cv2.putText(frame, f"Table {t['id']}", (tx1 + 4, max(16, ty1 + 16)),
-                                cv2.FONT_HERSHEY_SIMPLEX, 0.45, (40, 120, 200), 1)
 
             # 人體外框: 灰色細框為站姿(已排除), 藍框為坐姿, 僅供檢查偵測是否正確
             for box, is_stand, is_moving in zip(boxes, standing, moving):
@@ -476,8 +396,6 @@ def main():
             finally:
                 if firebase and published:
                     firebase.sync_live_seats(rest, session_id, [], published)
-                if firebase and published_tables:
-                    firebase.sync_auto_tables(rest, [])
         elif fixed_published:
             firebase.reset_all([seat["id"] for seat in fixed_seats])
         # [新增功能 #5] 正常結束時標記偵測端 offline
