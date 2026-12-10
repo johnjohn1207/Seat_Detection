@@ -175,8 +175,31 @@ class PersonMotion:
         self.threshold = threshold
         self.boxes = []
         self.histories = []
+        # [個人擴充 #7] 支援 ByteTrack 穩定追蹤 ID 歷史表，避免遮擋時以 IoU 配對錯人
+        self.id_histories = {}
 
-    def update(self, boxes, now):
+    def update(self, boxes, now, track_ids=None):
+        if track_ids is not None and len(track_ids) == len(boxes):
+            moving = []
+            active_ids = set()
+            for track_id, (x1, y1, x2, y2) in zip(track_ids, boxes):
+                active_ids.add(track_id)
+                history = self.id_histories.setdefault(track_id, deque())
+                x, y, height = (x1 + x2) / 2, (y1 + y2) / 2, y2 - y1
+                history.append((now, x, y, height))
+                while len(history) > 1 and now - history[1][0] >= MOTION_WINDOW_SECONDS:
+                    history.popleft()
+                previous_time, previous_x, previous_y, previous_height = history[0]
+                moving.append(
+                    MOTION_WINDOW_SECONDS / 2 <= now - previous_time <= MOTION_WINDOW_SECONDS * 2
+                    and hypot(x - previous_x, y - previous_y)
+                    >= self.threshold * (height + previous_height) / 2
+                )
+            # 清除超過 5 秒未再出現的舊 ByteTrack ID
+            for stale_id in [tid for tid, h in self.id_histories.items() if tid not in active_ids and now - h[-1][0] > 5.0]:
+                del self.id_histories[stale_id]
+            return moving
+
         matches = match_boxes(self.boxes, boxes, 0.2)
         histories = []
         moving = []

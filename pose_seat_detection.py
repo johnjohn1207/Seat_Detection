@@ -10,6 +10,9 @@ STAND_KNEE_ANGLE = 160
 STAND_THIGH_RATIO = 0.8
 # 脖子到膝蓋距離 / 脖子到髖部距離 >= 此值視為站姿（坐姿約 1.0~1.3，站姿約 1.8~2.0）
 STAND_NECK_KNEE_RATIO = 1.8
+# [個人擴充 #7] 參考 Seatify (IEEE ICARC 2026) 生物力學門檻：肩-髖-膝軀幹角與髖-膝-踝夾角 < 110° 為強坐姿訊號
+SEAT_TORSO_ANGLE = 110.0
+SEAT_KNEE_ANGLE = 110.0
 CHEST_KEYPOINT_CONF = 0.4
 IOU_THRESHOLD = 0.25
 # 人體框與座位框的交集面積 / 座位面積 >= 此值才算坐在該座位
@@ -86,6 +89,28 @@ def is_standing_by_neck_knee(kpts, conf, ratio_th=STAND_NECK_KNEE_RATIO):
     return False
 
 
+# [個人擴充 #7] 參考 Seatify (IEEE ICARC 2026) 三條件邏輯 OR 之生物力學角度坐姿確認
+def is_seated_by_biomechanics(kpts, conf):
+    """以肩-髖-膝軀幹角 (<110°) 或髖-膝-踝夾角 (<110°) 確認坐姿，抗餐桌遮擋腳踝。"""
+    if len(kpts) <= 16:
+        return False
+
+    def ok(index):
+        return conf is None or (index < len(conf) and conf[index] >= KPT_CONF_TH)
+
+    sides = ((5, 11, 13, 15), (6, 12, 14, 16))  # (shoulder, hip, knee, ankle)
+    for shoulder, hip, knee, ankle in sides:
+        # 1. Torso Angle (Shoulder-Hip-Knee < 110°)：即使腳踝被餐桌擋住仍可判別坐姿
+        if ok(shoulder) and ok(hip) and ok(knee):
+            if joint_angle(kpts[shoulder], kpts[hip], kpts[knee]) < SEAT_TORSO_ANGLE:
+                return True
+        # 2. Hip-Knee-Ankle Angle (< 110°)：下肢彎曲角度明確為坐姿
+        if ok(hip) and ok(knee) and ok(ankle):
+            if joint_angle(kpts[hip], kpts[knee], kpts[ankle]) < SEAT_KNEE_ANGLE:
+                return True
+    return False
+
+
 def is_standing(kpts, conf, person_box=None, chair_box=None, chest_outside=False, *, moving=False):
     """先檢查移動，再依姿勢關節及胸口位置判斷站姿。"""
 
@@ -94,6 +119,10 @@ def is_standing(kpts, conf, person_box=None, chair_box=None, chest_outside=False
         return True
     if len(kpts) <= 16:
         return chest_outside
+
+    # [個人擴充 #7] 若生物力學軀幹角或膝蓋角明確呈現坐姿，直接確認為非站姿，避免高俯角誤殺
+    if is_seated_by_biomechanics(kpts, conf):
+        return False
 
     def ok(index):
         return conf is None or (index < len(conf) and conf[index] >= KPT_CONF_TH)

@@ -34,6 +34,9 @@
      * 即時模式下不再將「未配對椅框的坐姿人」直接判為站姿。
      * 靜止坐姿滿 3 秒且未重疊既有座位時，以下半身區域自動註冊為占用座位（解決人坐上椅子遮擋椅面、以及沙發卡座無法被 `chair` 辨識的問題）。
      * 離座滿 5 秒後將反推座位翻轉為 `available` 並保留記憶（預設 120 秒），使空位數能正確 +1。
+6. **論文生物力學軀幹角與 ByteTrack 追蹤器（`[個人擴充 #7]`，參考 *SEATIFY*, IEEE ICARC 2026）**
+   * `pose_seat_detection.py`：新增 `is_seated_by_biomechanics`（肩 - 髖 - 膝軀幹角 `< 110°` 或 髖 - 膝 - 踝 `< 110°` 邏輯 OR），解決餐桌遮擋腳踝時的坐姿誤殺。
+   * `main.py` + `live_tracking.py`：將人體偵測切換為 Ultralytics 內建 `ByteTrack`（`model.track(..., tracker="bytetrack.yaml", persist=True)`），並讓 `PersonMotion` 直接依 ByteTrack 穩定 ID 追蹤位移。
 
 ---
 

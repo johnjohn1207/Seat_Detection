@@ -198,11 +198,19 @@ def main():
                 height, width = frame.shape[:2]
             elif frame.shape[:2] != (height, width):
                 raise ValueError("實際相機解析度與座位設定不符，請以相同解析度重新框選。")
-            # 5. 在完整畫面偵測人體與姿勢, classes=[0] 限定 person 類別
-            # 回傳結果是清單, 單張畫面取第 0 筆
-            result = model(frame, classes=[0], conf=args.conf, verbose=False)[0]
+            # 5. 在完整畫面偵測並以 ByteTrack 追蹤人體與姿勢, classes=[0] 限定 person 類別
+            # [個人擴充 #7] 改用 Ultralytics 內建 ByteTrack 追蹤器提升多人遮擋下的跨幀 ID 穩定度
+            result = model.track(
+                frame, classes=[0], conf=args.conf,
+                tracker="bytetrack.yaml", persist=True, verbose=False,
+            )[0]
             # xyxy 為 [左, 上, 右, 下], 轉到 CPU 後再轉成 Python 清單
             boxes = [] if result.boxes is None else result.boxes.xyxy.cpu().tolist()
+            track_ids = (
+                None
+                if result.boxes is None or result.boxes.id is None
+                else result.boxes.id.int().cpu().tolist()
+            )
             keypoints = ( # 關節點座標, 轉到 CPU 後再轉成 Python 清單
                 []
                 if result.keypoints is None or result.keypoints.xy is None
@@ -223,7 +231,7 @@ def main():
                 seats = [seat.as_seat() for seat in live_seats.seats]
             else:
                 seats = fixed_seats
-            moving = motion.update(boxes, now)
+            moving = motion.update(boxes, now, track_ids=track_ids)
             chests, seat_detections, standing = evaluate_seat_occupancy(
                 seats, boxes, keypoints, confidences, moving=moving,
                 chest_margin=LIVE_CHEST_MARGIN if live else 0.0,
